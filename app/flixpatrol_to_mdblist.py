@@ -1412,7 +1412,7 @@ def _get_cron_expr(cfg: dict) -> str:
 
 def main():
     logger.info("╔═══════════════════════════════════════════════════════╗")
-    logger.info("║       FlixPatrol → MDBList Sync  v1.2.0             ║")
+    logger.info("║       FlixPatrol → MDBList Sync  v1.1.0             ║")
     logger.info("╚═══════════════════════════════════════════════════════╝")
 
     cfg = load_config()
