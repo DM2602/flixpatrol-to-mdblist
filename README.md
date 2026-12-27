@@ -1,7 +1,7 @@
 # FlixPatrol → MDBList Sync
 
 Scrape today's top 10 from [FlixPatrol](https://flixpatrol.com) and sync them to [MDBList](https://mdblist.com) static lists.
-Runs as a Docker container with a **built-in scheduler** — no external cron needed.
+Runs as a Docker container with a **built-in scheduler** and a private FlareSolverr sidecar for Cloudflare-protected pages — no external cron needed.
 
 Inspired by [flixpatrol-top10-on-trakt](https://github.com/Navino16/flixpatrol-top10-on-trakt), but targeting MDBList instead of Trakt.
 
@@ -33,7 +33,7 @@ This tool **stays running** and executes on a configurable cron schedule (defaul
 ### 1. Clone
 
 ```bash
-git clone https://github.com/YOUR_USER/flixpatrol-to-mdblist.git
+git clone https://github.com/DM2602/flixpatrol-to-mdblist.git
 cd flixpatrol-to-mdblist
 ```
 
@@ -49,7 +49,7 @@ Edit `.env` and set your **MDBList API key** (get it at [mdblist.com/preferences
 MDBLIST_API_KEY=your_key_here
 ```
 
-Optionally customise the lists in `config/default.json` (a sensible default is generated on first run).
+Optionally customise the lists in `config/default.json`. If the mounted config directory is empty, the bundled default is copied there on first run; an existing file is never overwritten.
 
 ### 3. Run
 
@@ -76,6 +76,10 @@ All variables are optional and override values in `config/default.json`.
 | Variable | Description | Default |
 |---|---|---|
 | `MDBLIST_API_KEY` | Your MDBList API key | *(from config)* |
+| `TMDB_API_KEY` | Optional TMDB API key for fallback title search | *(disabled)* |
+| `FLARESOLVERR_URL` | FlareSolverr API URL (set empty to disable) | `http://flaresolverr:8191` |
+| `FLARESOLVERR_TIMEOUT` | Solver timeout in seconds | `60` |
+| `FLARESOLVERR_LOG_LEVEL` | Log level for the FlareSolverr sidecar | `info` |
 | `SCHEDULE` | Cron expression (5-field) | `0 6,18 * * *` |
 | `TZ` | Timezone | `Europe/Zurich` |
 | `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | `INFO` |
@@ -103,10 +107,10 @@ All variables are optional and override values in `config/default.json`.
   "FlixPatrolTop10": [
     {
       "platform": "netflix",       // see supported platforms below
-      "location": "world",         // or a specific country
+      "location": "world",         // or a specific country (e.g. "germany", "united-states")
       "fallback": false,           // fallback location if empty
-      "limit": 10,                 // max items
-      "type": "movies",            // "movies", "shows", or "both"
+      "limit": 10,                 // max items per media type
+      "type": "movies",            // "movies", "shows", "both", or "overall"
       "name": "Netflix Top 10 Movies",
       "normalizeName": true,       // kebab-case the MDBList slug
       "kids": false                // Netflix Kids (needs specific country)
@@ -140,6 +144,8 @@ All variables are optional and override values in `config/default.json`.
 }
 ```
 
+> **Note on `"type": "overall"`:** Some platforms on FlixPatrol (such as Crunchyroll via Amazon Channels) publish a single mixed *"Overall"* ranking instead of separate Movies and TV Shows tables. Use `"type": "overall"` for those charts — each title is automatically classified as a movie or TV show via MDBList's `any` search endpoint before syncing.
+
 ### Supported Platforms (72)
 
 `9now` `abema` `amazon` `amazon-channels` `amazon-prime` `amc-plus` `antenna-tv` `apple-tv` `bbc` `canal` `catchplay` `cda` `chili` `claro-video` `coupang-play` `crunchyroll` `discovery-plus` `disney` `francetv` `friday` `globoplay` `go3` `google` `hami-video` `hayu` `hbo-max` `hrti` `hulu` `hulu-nippon` `itunes` `jiocinema` `jiohotstar` `joyn` `lemino` `m6plus` `mgm-plus` `myvideo` `neon-tv` `netflix` `now` `oneplay` `osn` `paramount-plus` `peacock` `player` `pluto-tv` `raiplay` `rakuten-tv` `rtl-plus` `sbs` `shahid` `skyshowtime` `stan` `starz` `streamz` `telasa` `tf1` `tod` `trueid` `tubi` `tv-2-norge` `u-next` `viaplay` `videoland` `vidio` `viki` `viu` `vix` `voyo` `vudu` `watchit` `wavve` `wow` `zee5`
@@ -162,11 +168,12 @@ All variables are optional and override values in `config/default.json`.
                                                                  static lists
 ```
 
-1. **Scrape** FlixPatrol top-10 / popular pages
-2. **Match** each title to an IMDB/TMDB ID via MDBList search
-3. **Create** the list on MDBList if it doesn't exist
-4. **Sync** items (remove old, add new)
-5. **Sleep** until the next cron tick
+1. **Fetch** FlixPatrol pages through the FlareSolverr browser session (or directly if `FLARESOLVERR_URL` is unset)
+2. **Scrape** the returned top-10 / popular HTML
+3. **Match** each title to an IMDB/TMDB ID via FlixPatrol, MDBList search, or optional TMDB fallback
+4. **Create** the list on MDBList if it doesn't exist
+5. **Sync** items (skipping writes when already up to date)
+6. **Sleep** until the next cron tick
 
 ---
 
@@ -189,7 +196,14 @@ docker compose run --rm -e DRY_RUN=true flixpatrol-mdblist
 ```bash
 pip install -r requirements.txt
 cd app
-MDBLIST_API_KEY=xxx python flixpatrol_to_mdblist.py
+FLARESOLVERR_URL=http://localhost:8191 MDBLIST_API_KEY=xxx python flixpatrol_to_mdblist.py
+```
+
+### Running Tests
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests -v
 ```
 
 ---
@@ -199,8 +213,9 @@ MDBLIST_API_KEY=xxx python flixpatrol_to_mdblist.py
 | Problem | Solution |
 |---|---|
 | `MDBList API key not set` | Set `MDBLIST_API_KEY` in `.env` or `config/default.json` |
-| `No items from FlixPatrol` | Platform/location combo may not exist on FlixPatrol |
-| `title – not found` | Title couldn't be matched; FlixPatrol name ≠ MDBList/IMDB name |
+| `Cloudflare challenge detected` | Start FlareSolverr and check `FLARESOLVERR_URL` |
+| `No items from FlixPatrol` | Check the platform/location and FlareSolverr logs |
+| `title – not found` | Title couldn't be matched; FlixPatrol name ≠ MDBList/IMDB name (set `TMDB_API_KEY` to enable fallback) |
 | `API limit reached` | Free MDBList = 1 000 req/day; reduce lists or upgrade |
 | Permission denied on config | `sudo chown -R 1000:1000 ./config` |
 
